@@ -609,7 +609,7 @@ footer a{color:var(--teal);font-weight:700}
     <div aria-hidden="true"></div>
     <div class="hero-side">
       <button class="btn ambient" id="ambientBtn" type="button" aria-pressed="false">♪ Play submarine ambience</button>
-      <p class="ambient-note">Very soft, slow background music for the dive, kept well behind every interactive sound, and it ducks even lower while they play.</p>
+      <p class="ambient-note">Very soft, slow background music for the dive, kept well behind every interactive sound, and it ducks even lower while they play. Hearing nothing on an iPhone? Check that Silent Mode is off and the volume is up, then tap again.</p>
       <button class="btn teal" id="sonarBtn" type="button">Ping the sonar (quiet)</button>
       <p class="sonar-readout" id="sonarReadout" aria-live="polite">Sonar ready. Something down there is ringing…</p>
       <div class="stats">
@@ -1308,6 +1308,51 @@ onScroll();
 /* ---------- audio engine (all opt-in, quiet, stoppable) ---------- */
 var ctx=null,master=null,noiseBuf=null;
 var active={}; /* id -> stop fn */
+/* iPhone silent switch: Web Audio is muted by the hardware silent switch,
+   so buttons look like they work but nothing is heard. A looping silent
+   media element switches iOS to the "playback" audio session, which the
+   silent switch does not mute. Started inside the tap that asks for sound,
+   paused again once nothing is playing. */
+var silentLoop=null,silentLoopTimer=null;
+function makeSilentLoop(){
+  try{
+    var rate=8000,secs=1,samples=rate*secs,bytes=44+samples*2;
+    var buf=new ArrayBuffer(bytes),v=new DataView(buf);
+    function tag(off,str){for(var i=0;i<str.length;i++)v.setUint8(off+i,str.charCodeAt(i));}
+    tag(0,"RIFF");v.setUint32(4,bytes-8,true);tag(8,"WAVE");tag(12,"fmt ");
+    v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+    v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);
+    v.setUint16(32,2,true);v.setUint16(34,16,true);
+    tag(36,"data");v.setUint32(40,samples*2,true);
+    /* sample data stays zero: pure silence */
+    var el=document.createElement("audio");
+    el.src=URL.createObjectURL(new Blob([buf],{type:"audio/wav"}));
+    el.loop=true;el.preload="auto";
+    el.setAttribute("playsinline","");
+    el.setAttribute("aria-hidden","true");
+    return el;
+  }catch(e){ return null; }
+}
+function startSilentLoop(){
+  try{
+    if(navigator.audioSession) navigator.audioSession.type="playback";
+  }catch(e){}
+  if(silentLoopTimer){clearTimeout(silentLoopTimer);silentLoopTimer=null;}
+  if(!silentLoop) silentLoop=makeSilentLoop();
+  if(silentLoop&&silentLoop.paused){
+    var pr=silentLoop.play();
+    if(pr&&pr.catch) pr.catch(function(){});
+  }
+}
+function pauseSilentLoopSoon(){
+  if(silentLoopTimer) clearTimeout(silentLoopTimer);
+  silentLoopTimer=setTimeout(function(){
+    silentLoopTimer=null;
+    if(silentLoop&&Object.keys(active).length===0){
+      try{silentLoop.pause();}catch(e){}
+    }
+  },900);
+}
 function resumeCtx(){
   if(!ctx) return Promise.resolve(false);
   if(ctx.state==="running") return Promise.resolve(true);
@@ -1341,12 +1386,16 @@ function ensureCtx(){
       unlock.connect(ctx.destination); unlock.start(0);
     }catch(e){}
   }
+  startSilentLoop();
   resumeCtx();
   return true;
 }
 /* any later tap, or returning to the tab, revives an interrupted context */
 ["pointerdown","touchend"].forEach(function(ev){
-  document.addEventListener(ev,function(){ if(ctx&&ctx.state!=="running") resumeCtx(); },{passive:true});
+  document.addEventListener(ev,function(){
+    if(ctx&&ctx.state!=="running") resumeCtx();
+    if(ctx&&Object.keys(active).length&&silentLoop&&silentLoop.paused) startSilentLoop();
+  },{passive:true});
 });
 document.addEventListener("visibilitychange",function(){
   if(!document.hidden&&ctx&&ctx.state!=="running") resumeCtx();
@@ -1381,11 +1430,14 @@ function register(id,parts,timer){
     if(timer) clearTimeout(timer);
     parts.forEach(function(p){p.stop()});
     delete active[id];
+    pauseSilentLoopSoon();
   };
 }
 function stopOne(id){ if(active[id]) active[id](); }
 function stopAllAudio(){
   if(typeof concertToken!=="undefined") concertToken++;
+  if(silentLoopTimer){clearTimeout(silentLoopTimer);silentLoopTimer=null;}
+  if(silentLoop){try{silentLoop.pause();}catch(e){}}
   Object.keys(active).forEach(stopOne);
   $$("#soundGrid .soundbtn").forEach(function(b){b.setAttribute("aria-pressed","false");b.querySelector(".ico").textContent="▶";});
   $$("[data-mix]").forEach(function(b){b.setAttribute("aria-pressed","false");b.textContent="Off";});
@@ -1413,7 +1465,7 @@ var ambientDrops=[587.33,659.25,783.99,880.00,1046.50];
 function ambientLater(fn,ms){ ambientTimers.push(setTimeout(fn,ms)); }
 function playAmbientChord(){
   if(!ambientOn||!ambientBus) return;
-  if(document.hidden||ctx.state!=="running"){ ambientLater(playAmbientChord,4000); return; }
+  if(document.hidden||ctx.state!=="running"){ resumeCtx(); ambientLater(playAmbientChord,document.hidden?4000:250); return; }
   var freqs=ambientChords[ambientChordIdx%ambientChords.length];
   ambientChordIdx++;
   var t=ctx.currentTime,dur=12;
@@ -1422,7 +1474,7 @@ function playAmbientChord(){
       var o=ctx.createOscillator(),g=ctx.createGain();
       o.type=i<2?"triangle":"sine";
       o.frequency.value=freq;o.detune.value=cents;
-      var peak=i<2?0.0045:0.0035;
+      var peak=i<2?0.009:0.007;
       g.gain.setValueAtTime(0.0001,t);
       g.gain.exponentialRampToValueAtTime(peak,t+3.8);
       g.gain.setValueAtTime(peak,t+dur-4.2);
@@ -1436,7 +1488,7 @@ function playAmbientChord(){
 }
 function playAmbientDrop(){
   if(!ambientOn||!ambientBus) return;
-  if(document.hidden||ctx.state!=="running"){ ambientLater(playAmbientDrop,4000); return; }
+  if(document.hidden||ctx.state!=="running"){ resumeCtx(); ambientLater(playAmbientDrop,document.hidden?4000:250); return; }
   var t=ctx.currentTime;
   var freq=ambientDrops[Math.floor(Math.random()*ambientDrops.length)];
   var o=ctx.createOscillator(),g=ctx.createGain();
@@ -1444,7 +1496,7 @@ function playAmbientDrop(){
   o.frequency.setValueAtTime(freq,t);
   o.frequency.exponentialRampToValueAtTime(freq*0.97,t+2.4);
   g.gain.setValueAtTime(0.0001,t);
-  g.gain.exponentialRampToValueAtTime(0.0035,t+0.25);
+  g.gain.exponentialRampToValueAtTime(0.008,t+0.25);
   g.gain.exponentialRampToValueAtTime(0.0001,t+2.6);
   o.connect(g);g.connect(ambientBus);
   o.start(t);o.stop(t+2.8);
@@ -1459,6 +1511,7 @@ function stopAmbient(){
   ambientTimers.forEach(clearTimeout);ambientTimers=[];
   if(ambientDuckTimer){clearInterval(ambientDuckTimer);ambientDuckTimer=null;}
   delete active["ambient"];
+  pauseSilentLoopSoon();
   var wasOn=ambientOn;ambientOn=false;
   if(ambientBus){
     var bus=ambientBus;ambientBus=null;
@@ -1496,14 +1549,14 @@ $("#ambientBtn").addEventListener("click",function(){
 
 /* ---------- sound menu ---------- */
 var soundMakers={
-  ring:function(){return [tone(6200,"sine",0.028,3)]},
+  ring:function(){return [tone(6200,"sine",0.05,3)]},
   buzz:function(){
-    var t=tone(175,"sawtooth",0.02,3);
+    var t=tone(175,"sawtooth",0.035,3);
     var f=ctx.createBiquadFilter();f.type="lowpass";f.frequency.value=900;
     t.gain.disconnect();t.gain.connect(f);f.connect(master);
     return [t];
   },
-  hiss:function(){return [noise("bandpass",6500,0.6,0.045,3)]},
+  hiss:function(){return [noise("bandpass",6500,0.6,0.07,3)]},
   roar:function(){return [noise("lowpass",380,0.5,0.11,3)]},
   click:function(){
     var parts=[],times=[0,0.28,0.5,0.95,1.2,1.75,2.05,2.5];
@@ -1512,7 +1565,7 @@ var soundMakers={
       o.type="square";o.frequency.value=2100;
       var t=ctx.currentTime+off;
       g.gain.setValueAtTime(0.0001,t);
-      g.gain.exponentialRampToValueAtTime(0.035,t+0.008);
+      g.gain.exponentialRampToValueAtTime(0.06,t+0.008);
       g.gain.exponentialRampToValueAtTime(0.0001,t+0.05);
       o.connect(g);g.connect(master);o.start(t);o.stop(t+0.08);
       parts.push({stop:function(){try{o.stop()}catch(e){}}});
@@ -1581,7 +1634,7 @@ updatePitch();
 pitchPlay.addEventListener("click",function(){
   if(active["pitch"]){ stopOne("pitch"); pitchNode=null; pitchPlay.setAttribute("aria-pressed","false"); pitchPlay.textContent="▶ Play this pitch"; return; }
   if(!ensureCtx()) return;
-  pitchNode=tone(pitchFreq(),"sine",0.04,0);
+  pitchNode=tone(pitchFreq(),"sine",0.07,0);
   register("pitch",[pitchNode],null);
   pitchPlay.setAttribute("aria-pressed","true"); pitchPlay.textContent="■ Stop";
 });
@@ -1918,6 +1971,7 @@ function stopGainSound(gentle){
   if(gainIdleTimer){clearTimeout(gainIdleTimer);gainIdleTimer=null;}
   if(!gainNodes) return;
   var n=gainNodes;gainNodes=null;delete active["gain"];
+  pauseSilentLoopSoon();
   try{
     var t=ctx.currentTime;
     n.g.gain.cancelScheduledValues(t);
@@ -1970,8 +2024,8 @@ $$("#causeGrid .cause").forEach(function(card){
 /* ---------- quiet-room mixer ---------- */
 var mixState={ring:false,rain:false,fan:false,ocean:false};
 var mixMakers={
-  ring:function(){return [tone(5200,"sine",0.02,0)]},
-  rain:function(){return [noise("lowpass",1500,0.4,0.055,0)]},
+  ring:function(){return [tone(5200,"sine",0.035,0)]},
+  rain:function(){return [noise("lowpass",1500,0.4,0.08,0)]},
   fan:function(){return [noise("bandpass",480,0.5,0.075,0)]},
   ocean:function(){
     var n=noise("lowpass",700,0.4,0.001,0);
@@ -2029,7 +2083,7 @@ $("#sonarBtn").addEventListener("click",function(){
   $("#sonarReadout").textContent=sonarLines[sonarIdx%sonarLines.length]; sonarIdx++;
   if(!ensureCtx()) return;
   stopOne("sonar");
-  var parts=[tone(760,"sine",0.045,1.4)];
+  var parts=[tone(760,"sine",0.07,1.4)];
   var timer=setTimeout(function(){stopOne("sonar")},1600);
   register("sonar",parts,timer);
 });
