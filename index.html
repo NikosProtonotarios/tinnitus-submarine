@@ -163,9 +163,9 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(-
 .dive-sub.ascending .sub-inner{transform:rotate(180deg)}
 .dive-sub svg{width:100%;height:auto;display:block;filter:drop-shadow(5px 7px 0 rgba(43,7,16,.30)) drop-shadow(0 0 calc(var(--journey)*30px) rgba(255,176,84,.55))}
 .dive-sub .beam{opacity:calc(.14 + var(--journey)*.5)}
-.dive-sub .prop{transform-box:fill-box;transform-origin:center;animation:propspin .9s linear infinite}
-.dive-sub.thrust .prop{animation-duration:.16s}
-@keyframes propspin{to{transform:rotate(360deg)}}
+/* the propeller is driven by scrolling (see subLoop): it turns only while
+   the page moves, faster the faster you scroll, and coasts to a stop */
+.dive-sub .prop{transform-box:fill-box;transform-origin:center}
 .dive-sub .bob{animation:subbob 3.6s ease-in-out infinite}
 @keyframes subbob{0%,100%{transform:translateY(0)}50%{transform:translateY(7px)}}
 .sub-distance{position:absolute;left:50%;bottom:-4px;transform:translateX(-50%);background:var(--ink);color:var(--bg);font-family:"IBM Plex Mono",monospace;font-weight:700;font-size:.78rem;padding:4px 12px;border-radius:99px;white-space:nowrap;box-shadow:var(--shadow-sm)}
@@ -1112,7 +1112,8 @@ var hudZone=$("#hudZone"),hudDistance=$("#hudDistance"),hudFill=$("#hudFill"),hu
 var diveSub=$("#diveSub"),subDistance=$("#subDistance"),trailBox=$("#trail");
 var reducedMotion=window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 var coarsePointer=window.matchMedia("(pointer: coarse)").matches;
-var lastY=window.scrollY,targetOffset=0,curOffset=null,targetTilt=0,curTilt=0,thrustTimer=null,rafId=null,lastTrailAt=0;
+var lastY=window.scrollY,targetOffset=0,curOffset=null,targetTilt=0,curTilt=0,rafId=null,lastTrailAt=0;
+var prop=diveSub.querySelector(".prop"),propAngle=0,propVel=0;
 function applySub(){
   diveSub.style.transform="translate(-50%,calc(-50% + "+curOffset.toFixed(1)+"px)) rotate("+curTilt.toFixed(2)+"deg)";
 }
@@ -1122,7 +1123,15 @@ function subLoop(){
   curTilt+=(targetTilt-curTilt)*0.12;
   targetTilt*=0.93;
   applySub();
-  if(Math.abs(targetOffset-curOffset)>0.15||Math.abs(curTilt)>0.05) rafId=requestAnimationFrame(subLoop);
+  /* propeller: scroll feeds propVel (see onScroll), friction bleeds it off,
+     so it spins while the page moves and coasts to a stop when it doesn't */
+  if(propVel!==0){
+    propAngle=(propAngle+propVel)%360;
+    prop.style.transform="rotate("+propAngle.toFixed(1)+"deg)";
+    propVel*=0.88;
+    if(Math.abs(propVel)<0.08) propVel=0;
+  }
+  if(Math.abs(targetOffset-curOffset)>0.15||Math.abs(curTilt)>0.05||propVel!==0) rafId=requestAnimationFrame(subLoop);
 }
 function kickSub(){ if(rafId===null) rafId=requestAnimationFrame(subLoop); }
 function spawnTrail(ascending){
@@ -1263,12 +1272,15 @@ function onScroll(){
   targetOffset=reducedMotion?0:(journey01-0.5)*130;
   if(curOffset===null){curOffset=targetOffset;applySub();}
   var delta=y-lastY;lastY=y;
-  if(!reducedMotion&&Math.abs(delta)>1){
-    targetTilt=Math.max(-8,Math.min(8,delta*0.045))*(ascending?-1:1);
-    diveSub.classList.add("thrust");
-    clearTimeout(thrustTimer);
-    thrustTimer=setTimeout(function(){diveSub.classList.remove("thrust")},200);
-    if(Math.abs(delta)>16) spawnTrail(ascending);
+  if(!reducedMotion&&delta!==0){
+    /* spin the propeller with the scroll: direction follows the page
+       (down = forward, up = reverse), speed follows how fast you move */
+    var targetVel=Math.max(-26,Math.min(26,delta*1.6));
+    propVel+=(targetVel-propVel)*0.55;
+    if(Math.abs(delta)>1){
+      targetTilt=Math.max(-8,Math.min(8,delta*0.045))*(ascending?-1:1);
+      if(Math.abs(delta)>16) spawnTrail(ascending);
+    }
   }
   kickSub();
 }
