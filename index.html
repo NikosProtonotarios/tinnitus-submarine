@@ -163,9 +163,12 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(-
 .dive-sub.ascending .sub-inner{transform:rotate(180deg)}
 .dive-sub svg{width:100%;height:auto;display:block;filter:drop-shadow(5px 7px 0 rgba(43,7,16,.30)) drop-shadow(0 0 calc(var(--journey)*30px) rgba(255,176,84,.55))}
 .dive-sub .beam{opacity:calc(.14 + var(--journey)*.5)}
-/* the propeller is driven by scrolling (see subLoop): it turns only while
-   the page moves, faster the faster you scroll, and coasts to a stop */
-.dive-sub .prop{transform-box:fill-box;transform-origin:center}
+/* the propeller is driven by scrolling (see onScroll/subLoop): its angle is
+   tied to scroll distance, so it turns only while the page moves, then
+   coasts briefly to a stop. Rotation is set via the SVG transform attribute
+   (rotate around the hub at 80,28), not CSS, which Safari handles
+   unreliably on SVG groups. One blade is amber so the turn is visible:
+   four identical blades at speed read as a stationary cross. */
 .dive-sub .bob{animation:subbob 3.6s ease-in-out infinite}
 @keyframes subbob{0%,100%{transform:translateY(0)}50%{transform:translateY(7px)}}
 .sub-distance{position:absolute;left:50%;bottom:-4px;transform:translateX(-50%);background:var(--ink);color:var(--bg);font-family:"IBM Plex Mono",monospace;font-weight:700;font-size:.78rem;padding:4px 12px;border-radius:99px;white-space:nowrap;box-shadow:var(--shadow-sm)}
@@ -545,10 +548,11 @@ footer a{color:var(--teal);font-weight:700}
   <svg viewBox="0 0 160 362">
     <polygon class="beam" points="66,294 94,294 140,360 20,360" fill="var(--amber)"/>
     <g class="prop">
-      <ellipse cx="80" cy="14" rx="9" ry="14" fill="var(--coral)" stroke="var(--ink)" stroke-width="3"/>
-      <ellipse cx="80" cy="42" rx="9" ry="14" fill="var(--coral)" stroke="var(--ink)" stroke-width="3"/>
-      <ellipse cx="66" cy="28" rx="14" ry="9" fill="var(--coral)" stroke="var(--ink)" stroke-width="3"/>
-      <ellipse cx="94" cy="28" rx="14" ry="9" fill="var(--coral)" stroke="var(--ink)" stroke-width="3"/>
+      <ellipse cx="80" cy="14" rx="10" ry="14" fill="var(--amber)" stroke="var(--ink)" stroke-width="3"/>
+      <ellipse cx="80" cy="42" rx="10" ry="14" fill="var(--coral)" stroke="var(--ink)" stroke-width="3"/>
+      <ellipse cx="66" cy="28" rx="14" ry="10" fill="var(--coral)" stroke="var(--ink)" stroke-width="3"/>
+      <ellipse cx="94" cy="28" rx="14" ry="10" fill="var(--coral)" stroke="var(--ink)" stroke-width="3"/>
+      <circle cx="80" cy="8" r="3" fill="var(--ink)"/>
     </g>
     <circle cx="80" cy="28" r="7" fill="var(--ink)"/>
     <path d="M52 66 L18 44 L26 92 L52 104 Z" fill="var(--coral)" stroke="var(--ink)" stroke-width="4" stroke-linejoin="round"/>
@@ -1114,6 +1118,10 @@ var reducedMotion=window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 var coarsePointer=window.matchMedia("(pointer: coarse)").matches;
 var lastY=window.scrollY,targetOffset=0,curOffset=null,targetTilt=0,curTilt=0,rafId=null,lastTrailAt=0;
 var prop=diveSub.querySelector(".prop"),propAngle=0,propVel=0;
+function applyProp(){
+  propAngle=((propAngle%360)+360)%360;
+  prop.setAttribute("transform","rotate("+propAngle.toFixed(1)+" 80 28)");
+}
 function applySub(){
   diveSub.style.transform="translate(-50%,calc(-50% + "+curOffset.toFixed(1)+"px)) rotate("+curTilt.toFixed(2)+"deg)";
 }
@@ -1123,13 +1131,14 @@ function subLoop(){
   curTilt+=(targetTilt-curTilt)*0.12;
   targetTilt*=0.93;
   applySub();
-  /* propeller: scroll feeds propVel (see onScroll), friction bleeds it off,
-     so it spins while the page moves and coasts to a stop when it doesn't */
+  /* propeller coast: onScroll turns it directly with the scroll distance
+     and leaves propVel behind; friction bleeds that off here, so after the
+     page stops the blades visibly slow down and come to rest */
   if(propVel!==0){
-    propAngle=(propAngle+propVel)%360;
-    prop.style.transform="rotate("+propAngle.toFixed(1)+"deg)";
-    propVel*=0.88;
-    if(Math.abs(propVel)<0.08) propVel=0;
+    propAngle+=propVel;
+    applyProp();
+    propVel*=0.92;
+    if(Math.abs(propVel)<0.04) propVel=0;
   }
   if(Math.abs(targetOffset-curOffset)>0.15||Math.abs(curTilt)>0.05||propVel!==0) rafId=requestAnimationFrame(subLoop);
 }
@@ -1272,14 +1281,22 @@ function onScroll(){
   targetOffset=reducedMotion?0:(journey01-0.5)*130;
   if(curOffset===null){curOffset=targetOffset;applySub();}
   var delta=y-lastY;lastY=y;
-  if(!reducedMotion&&delta!==0){
-    /* spin the propeller with the scroll: direction follows the page
-       (down = forward, up = reverse), speed follows how fast you move */
-    var targetVel=Math.max(-26,Math.min(26,delta*1.6));
-    propVel+=(targetVel-propVel)*0.55;
-    if(Math.abs(delta)>1){
-      targetTilt=Math.max(-8,Math.min(8,delta*0.045))*(ascending?-1:1);
-      if(Math.abs(delta)>16) spawnTrail(ascending);
+  if(delta!==0){
+    /* Turn the propeller with the scroll itself: 0.7 degrees per pixel
+       scrolled, so a screenful of scrolling is about one and a half turns
+       and the blades plainly move exactly while the page does (down =
+       forward, up = reverse), then stop with it. This direct, scroll-coupled
+       turn runs even under prefers-reduced-motion, like the page movement
+       itself; only the free-spinning coast below is skipped there. */
+    propAngle+=delta*0.7;
+    applyProp();
+    if(!reducedMotion){
+      var targetVel=Math.max(-9,Math.min(9,delta*0.35));
+      propVel+=(targetVel-propVel)*0.5;
+      if(Math.abs(delta)>1){
+        targetTilt=Math.max(-8,Math.min(8,delta*0.045))*(ascending?-1:1);
+        if(Math.abs(delta)>16) spawnTrail(ascending);
+      }
     }
   }
   kickSub();
